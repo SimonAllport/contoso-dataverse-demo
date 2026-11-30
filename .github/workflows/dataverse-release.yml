@@ -15,7 +15,8 @@
 # and add required reviewers to production so a person approves every production import.
 # Per environment, add secrets for each `{ secret: NAME }` in datasources/ (same NAME) and `DV_CONNECTIONS` (`name=connection id;…`)
 # for the connection references in connections/; the import jobs below pass them on (uncomment a line per secret).
-# dataverse.yaml must define environments named dev (isDev: true), test and prod; their URLs come from the secrets.
+# The jobs sign in to dev, test and prod; their URLs come from the secrets. "dev" is the development environment whatever dataverse.yaml
+# calls it (a project made in VS Code's Connect names it after the connection); test and prod may be in dataverse.yaml or not.
 # Set allowUnmanaged: true on an environment in dataverse.yaml if it should accept the unmanaged kind.
 name: Dataverse release
 on:
@@ -109,7 +110,7 @@ jobs:
         DVSCHEMA_AZURE_DEVOPS_PAT: ${{ secrets.DVSCHEMA_AZURE_DEVOPS_PAT }}
       run: |
         set -euo pipefail
-        printf 'environments:\n  dev: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET }\n' "$DV_URL" > dataverse.local.yaml
+        printf 'environments:\n  dev: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET, isDev: true }\n' "$DV_URL" > dataverse.local.yaml
         # Refused while a ticket's work is unfinished (someone else's claim, a portal draft, a conflict, unpushed changes): the step stops and says why
         if ! dvschema release build --version "$RELEASE" --tickets="$TICKETS" --env dev --from-tag ${ALLOW:+"$ALLOW"} --output json > release-build.json; then
           jq -r '.error.message // .' release-build.json; exit 1
@@ -125,7 +126,7 @@ jobs:
         DV_CLIENT_SECRET: ${{ secrets.DV_CLIENT_SECRET }}
         VERSION: ${{ steps.version.outputs.value }}
       run: |
-        printf 'environments:\n  dev: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET }\n' "$DV_URL" > dataverse.local.yaml
+        printf 'environments:\n  dev: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET, isDev: true }\n' "$DV_URL" > dataverse.local.yaml
         # exit 4: dev differs from Git, so nothing is exported; push or fix the differences first
         dvschema export --env dev --check-drift --version "$VERSION" --out dist
     - uses: actions/upload-artifact@v7
@@ -235,5 +236,5 @@ jobs:
         DV_CLIENT_SECRET: ${{ secrets.DV_CLIENT_SECRET }}
         RELEASE: ${{ needs.build.outputs.release }}
       run: |
-        printf 'environments:\n  dev: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET }\n' "$DV_URL" > dataverse.local.yaml
+        printf 'environments:\n  dev: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET, isDev: true }\n' "$DV_URL" > dataverse.local.yaml
         dvschema release finish --version "$RELEASE" --env dev
