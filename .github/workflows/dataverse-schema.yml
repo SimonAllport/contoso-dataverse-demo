@@ -1,7 +1,9 @@
 # Copy to .github/workflows/ in a project that uses dvschema.
 # Runs on every pull request: checks the YAML and the docs, runs the project's tests (results kept as the test-results
 # artifact), then checks the dev environment still matches Git.
-# Repository secrets: DV_URL (dev environment URL), DV_CLIENT_ID, DV_CLIENT_SECRET (an app registration added as an application user).
+# Secrets of the GitHub environment "dev" (the one the release uses): DV_URL (the dev environment's URL), DV_CLIENT_ID, DV_CLIENT_SECRET
+# (an app registration added as an application user). Keep them off the repository: GitHub gives a job whose environment
+# lacks a secret the repository secret of the same name, so a repository DV_URL would send a release's import there.
 name: Dataverse schema
 on:
   pull_request:
@@ -10,6 +12,7 @@ on:
 jobs:
   schema:
     runs-on: ubuntu-latest
+    environment: dev
     steps:
     - uses: actions/checkout@v7
     - uses: actions/setup-dotnet@v6
@@ -37,10 +40,11 @@ jobs:
           test-report.html
         if-no-files-found: ignore
     - name: Environment matches Git
-      env:
+      env:                      # through env, never pasted into the script
+        DV_URL: ${{ secrets.DV_URL }}
         DV_CLIENT_ID: ${{ secrets.DV_CLIENT_ID }}
         DV_CLIENT_SECRET: ${{ secrets.DV_CLIENT_SECRET }}
       run: |
-        printf 'environments:\n  ci: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET }\n' "${{ secrets.DV_URL }}" > dataverse.local.yaml
+        printf 'environments:\n  ci: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET }\n' "$DV_URL" > dataverse.local.yaml
         # exit 4: the environment has drifted from Git; any other non-zero exit is a failure to check (sign-in, network, …)
         dvschema drift --env ci || { code=$?; if [ "$code" -eq 4 ]; then echo "::error::Dataverse has drifted from Git (see the plan above)"; fi; exit "$code"; }
