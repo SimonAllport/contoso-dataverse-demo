@@ -19,3 +19,8 @@ columns:
   displayName: Estimated hours
   description: How long the task should take.
   precision: 2
+- name: con_notes
+  type: text
+  displayName: Notes
+  description: Anything the team should know about the task.
+  maxLength: 2000
