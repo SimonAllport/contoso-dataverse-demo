@@ -24,3 +24,12 @@ columns:
   displayName: Notes
   description: Anything the team should know about the task.
   maxLength: 2000
+- name: con_priority
+  type: choice
+  displayName: Priority
+  description: How urgent the task is.
+  options:
+  - { label: Low, value: 1 }
+  - { label: Normal, value: 2 }
+  - { label: High, value: 3 }
+  default: 2

@@ -18,5 +18,6 @@ erDiagram
     date con_duedate
     decimal con_estimatedhours
     text con_notes
+    choice con_priority
   }
 ```
