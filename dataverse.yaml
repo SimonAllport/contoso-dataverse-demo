@@ -1,0 +1,11 @@
+apiVersion: dvschema/v1
+kind: Project
+solution: ContosoDemo
+owns:
+  publishers: [con]
+language: 1033
+environments:
+  # Real URLs go in dataverse.local.yaml (git-ignored); these placeholders keep the shared file clean.
+  dev: { url: https://yourorg-dev.crm.dynamics.com, auth: interactive, isDev: true }
+  test: { url: https://yourorg-test.crm.dynamics.com, auth: interactive }
+  prod: { url: https://yourorg.crm.dynamics.com, auth: interactive }

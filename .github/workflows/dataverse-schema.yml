@@ -1,0 +1,46 @@
+# Copy to .github/workflows/ in a project that uses dvschema.
+# Runs on every pull request: checks the YAML and the docs, runs the project's tests (results kept as the test-results
+# artifact), then checks the dev environment still matches Git.
+# Repository secrets: DV_URL (dev environment URL), DV_CLIENT_ID, DV_CLIENT_SECRET (an app registration added as an application user).
+name: Dataverse schema
+on:
+  pull_request:
+  schedule:
+    - cron: '0 6 * * 1-5'   # weekday mornings: catch changes made in the maker portal
+jobs:
+  schema:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 8.0.x
+    - run: dotnet tool install -g DataverseToCode.Cli
+    - name: Validate YAML
+      run: dvschema validate
+    - name: Docs are up to date
+      run: dvschema docs --check
+    - uses: actions/setup-node@v7          # dvschema test runs the project's tests on Node
+      with:
+        node-version: 22
+    - name: Generated tests are current
+      run: dvschema test --check-generated
+    - name: Tests
+      run: dvschema test --junit test-results.xml --report test-report.html
+    - name: Keep the test results
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: test-results
+        path: |
+          test-results.xml
+          test-report.html
+        if-no-files-found: ignore
+    - name: Environment matches Git
+      env:
+        DV_CLIENT_ID: ${{ secrets.DV_CLIENT_ID }}
+        DV_CLIENT_SECRET: ${{ secrets.DV_CLIENT_SECRET }}
+      run: |
+        printf 'environments:\n  ci: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET }\n' "${{ secrets.DV_URL }}" > dataverse.local.yaml
+        # exit 4: the environment has drifted from Git; any other non-zero exit is a failure to check (sign-in, network, …)
+        dvschema drift --env ci || { code=$?; if [ "$code" -eq 4 ]; then echo "::error::Dataverse has drifted from Git (see the plan above)"; fi; exit "$code"; }

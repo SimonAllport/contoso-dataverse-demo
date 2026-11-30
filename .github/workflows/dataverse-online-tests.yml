@@ -1,0 +1,60 @@
+# Copy to .github/workflows/ in a project that uses dvschema (dvschema init --ci github writes it).
+#
+# Optional: runs the project's tests against the real app in the dev environment, by hand or nightly; never on pull
+# requests. Give the GitHub environment "dev" the secrets DV_URL, DV_TEST_USER and DV_TEST_PASSWORD: a licensed user
+# with access to the app and without MFA (an unattended sign-in can't answer MFA). Unless all three are set, every
+# step is skipped. The tests create and remove records in dev; removing them always runs, even when the tests fail.
+name: Dataverse online tests
+on:
+  workflow_dispatch: {}
+  schedule:
+  - cron: '0 3 * * *'           # nightly, 03:00 UTC
+permissions:
+  contents: read
+jobs:
+  online:
+    runs-on: ubuntu-latest
+    environment: dev
+    env:
+      HAS_TEST_USER: ${{ secrets.DV_URL != '' && secrets.DV_TEST_USER != '' && secrets.DV_TEST_PASSWORD != '' }}
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 8.0.x
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 22
+    - name: Install dvschema and Playwright
+      if: env.HAS_TEST_USER == 'true'
+      run: |
+        dotnet tool install -g DataverseToCode.Cli
+        npm install --no-save @playwright/test
+        npx playwright install --with-deps chromium
+    - name: Point dev at the environment
+      if: env.HAS_TEST_USER == 'true'
+      env:                      # through env, never pasted into the script
+        DV_URL: ${{ secrets.DV_URL }}
+      run: |
+        printf 'environments:\n  dev: { url: %s, isDev: true }\n' "$DV_URL" > dataverse.local.yaml
+    - name: Online tests
+      if: env.HAS_TEST_USER == 'true'
+      env:
+        DV_TEST_USER: ${{ secrets.DV_TEST_USER }}
+        DV_TEST_PASSWORD: ${{ secrets.DV_TEST_PASSWORD }}
+      run: dvschema test --online --env dev --junit online-results.xml --report online-report.html
+    - name: Remove test records
+      if: always() && env.HAS_TEST_USER == 'true'
+      env:
+        DV_TEST_USER: ${{ secrets.DV_TEST_USER }}
+        DV_TEST_PASSWORD: ${{ secrets.DV_TEST_PASSWORD }}
+      run: dvschema test --clean-online --env dev
+    - name: Keep the results
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: online-test-results
+        path: |
+          online-results.xml
+          online-report.html
+        if-no-files-found: ignore

@@ -1,0 +1,21 @@
+apiVersion: dvschema/v1
+kind: Table
+name: con_projecttask
+displayName: Project task
+pluralName: Project tasks
+description: A piece of work on a Contoso project.
+ownership: user
+primaryName:
+  name: con_name
+  maxLength: 200
+columns:
+- name: con_duedate
+  type: date
+  displayName: Due date
+  description: When the task should be finished.
+  behavior: dateOnly
+- name: con_estimatedhours
+  type: decimal
+  displayName: Estimated hours
+  description: How long the task should take.
+  precision: 2

@@ -1,0 +1,239 @@
+# Copy to .github/workflows/ in a project that uses dvschema.
+#
+# Releases the project solution: export from dev (only if dev matches Git), then import into test, then production.
+# To release chosen tickets instead (claims with tickets), make an annotated tag whose message names them:
+#   git tag -a v1.4 -m "Release 1.4" -m "tickets: CON-1020, CON-1021"      (add a line allow-missing to skip the dependency check)
+# A "stories:" line works the same. The build then builds a release solution holding just their items, writes
+# releases/<version>.md, and ships that; the last job lifts the freeze on those items in dev.
+# After each import (test, then production) a step comments on the tickets with the release and the environment. A tracker that is
+# down or refusing never fails the run, and a project with no tickets: block in dataverse.yaml gets no comments. Add the secrets
+# for your tracker (any you do not use can stay empty):
+#   Jira: DVSCHEMA_JIRA_EMAIL and DVSCHEMA_JIRA_TOKEN (a service account's email and API token).
+#   Azure DevOps Boards, from GitHub Actions: DVSCHEMA_AZURE_DEVOPS_PAT (a personal access token that can write work items).
+# Set up three GitHub environments (Settings → Environments): dev, test and production. Give each the secrets
+# DV_URL, DV_CLIENT_ID and DV_CLIENT_SECRET (an app registration added as an application user in that environment),
+# and add required reviewers to production so a person approves every production import.
+# Per environment, add secrets for each `{ secret: NAME }` in datasources/ (same NAME) and `DV_CONNECTIONS` (`name=connection id;…`)
+# for the connection references in connections/; the import jobs below pass them on (uncomment a line per secret).
+# dataverse.yaml must define environments named dev (isDev: true), test and prod; their URLs come from the secrets.
+# Set allowUnmanaged: true on an environment in dataverse.yaml if it should accept the unmanaged kind.
+name: Dataverse release
+on:
+  push:
+    tags: ['v*']                # v1.4 or v1.4.2 → solution version 1.4.0.<run> / 1.4.2.<run>
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version, for example 1.4 or 1.4.2'
+        required: true
+      kind:
+        description: Which solution to deploy
+        type: choice
+        options: [managed, unmanaged]
+        default: managed
+permissions:
+  contents: write               # attach the zips to the GitHub release
+env:
+  KIND: ${{ inputs.kind || 'managed' }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: dev
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+      release: ${{ steps.version.outputs.release }}
+      tickets: ${{ steps.tickets.outputs.list }}
+      stories: ${{ steps.tickets.outputs.list }}   # the old name, kept for existing conditions
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 8.0.x
+    - run: dotnet tool install -g DataverseToCode.Cli
+    - name: Solution version
+      id: version
+      env:                      # passed through env, never pasted into the script, so input text cannot run as shell
+        RAW: ${{ inputs.version || github.ref_name }}
+        RUN: ${{ github.run_number }}
+      run: |
+        raw="${RAW#v}"
+        if ! [[ "$raw" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+          echo "::error::Version '$RAW' must look like 1.4 or 1.4.2 (tag v1.4 or v1.4.2)"; exit 1
+        fi
+        IFS=. read -r major minor patch <<< "$raw"
+        echo "value=$major.$minor.${patch:-0}.$RUN" >> "$GITHUB_OUTPUT"
+        echo "release=$major.$minor.${patch:-0}" >> "$GITHUB_OUTPUT"
+    - name: Tickets in the tag
+      id: tickets
+      if: startsWith(github.ref, 'refs/tags/')
+      env:                      # the tag name through env; its message is read here, never pasted into a script
+        TAG: ${{ github.ref_name }}
+      run: |
+        git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+        message="$(git for-each-ref "refs/tags/$TAG" --format='%(contents)' | tr -d '\r')"
+        # As dvschema reads a tag: the first stories: line and the first tickets: line, together, each id once (case aside).
+        list="$( { printf '%s\n' "$message" | sed -nE 's/^[[:space:]]*[Ss][Tt][Oo][Rr][Ii][Ee][Ss]:[[:space:]]*//p' | head -n 1; printf '%s\n' "$message" | sed -nE 's/^[[:space:]]*[Tt][Ii][Cc][Kk][Ee][Tt][Ss]:[[:space:]]*//p' | head -n 1; } | tr -s ' ,\t' '\n' | awk 'NF && !seen[tolower($0)]++' | paste -sd, -)"
+        echo "list=$list" >> "$GITHUB_OUTPUT"
+        if printf '%s\n' "$message" | grep -qix '[[:space:]]*allow-missing[[:space:]]*'; then echo "allow=--allow-missing" >> "$GITHUB_OUTPUT"; fi
+    - name: Validate YAML
+      run: dvschema validate
+    - name: Docs are up to date
+      run: dvschema docs --check
+    - uses: actions/setup-node@v7          # dvschema test runs the project's tests on Node
+      with:
+        node-version: 22
+    - name: Generated tests are current
+      run: dvschema test --check-generated
+    - name: Tests
+      run: dvschema test --junit test-results.xml --report test-report.html
+    - name: Keep the test results
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: test-results
+        path: |
+          test-results.xml
+          test-report.html
+        if-no-files-found: ignore
+    - name: Release the tickets
+      if: steps.tickets.outputs.list != ''
+      env:
+        DV_CLIENT_ID: ${{ secrets.DV_CLIENT_ID }}
+        DV_URL: ${{ secrets.DV_URL }}
+        DV_CLIENT_SECRET: ${{ secrets.DV_CLIENT_SECRET }}
+        TICKETS: ${{ steps.tickets.outputs.list }}
+        ALLOW: ${{ steps.tickets.outputs.allow }}
+        RELEASE: ${{ steps.version.outputs.release }}
+        DVSCHEMA_JIRA_EMAIL: ${{ secrets.DVSCHEMA_JIRA_EMAIL }}      # the release notes read the tickets' titles; no sign-in means story-link headings
+        DVSCHEMA_JIRA_TOKEN: ${{ secrets.DVSCHEMA_JIRA_TOKEN }}
+        DVSCHEMA_AZURE_DEVOPS_PAT: ${{ secrets.DVSCHEMA_AZURE_DEVOPS_PAT }}
+      run: |
+        set -euo pipefail
+        printf 'environments:\n  dev: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET }\n' "$DV_URL" > dataverse.local.yaml
+        # Refused while a ticket's work is unfinished (someone else's claim, a portal draft, a conflict, unpushed changes): the step stops and says why
+        if ! dvschema release build --version "$RELEASE" --tickets="$TICKETS" --env dev --from-tag ${ALLOW:+"$ALLOW"} --output json > release-build.json; then
+          jq -r '.error.message // .' release-build.json; exit 1
+        fi
+        solution="$(jq -r .solution release-build.json)"
+        dvschema release notes --version "$RELEASE" --env dev
+        dvschema export --env dev --solution "$solution" --managed --out dist
+    - name: Export from dev
+      if: steps.tickets.outputs.list == ''
+      env:
+        DV_CLIENT_ID: ${{ secrets.DV_CLIENT_ID }}
+        DV_URL: ${{ secrets.DV_URL }}
+        DV_CLIENT_SECRET: ${{ secrets.DV_CLIENT_SECRET }}
+        VERSION: ${{ steps.version.outputs.value }}
+      run: |
+        printf 'environments:\n  dev: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET }\n' "$DV_URL" > dataverse.local.yaml
+        # exit 4: dev differs from Git, so nothing is exported; push or fix the differences first
+        dvschema export --env dev --check-drift --version "$VERSION" --out dist
+    - uses: actions/upload-artifact@v7
+      with:
+        name: solution
+        path: dist/*.zip
+    - name: Attach to the GitHub release
+      if: startsWith(github.ref, 'refs/tags/')
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+        RELEASE: ${{ steps.version.outputs.release }}
+      run: |
+        notes=(--generate-notes)
+        if [ -f "releases/$RELEASE.md" ]; then notes=(--notes-file "releases/$RELEASE.md"); fi
+        gh release create "$TAG" dist/*.zip "${notes[@]}" || gh release upload "$TAG" dist/*.zip --clobber
+
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: test
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@v7
+      with:
+        name: solution
+        path: dist
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 8.0.x
+    - run: dotnet tool install -g DataverseToCode.Cli
+    - uses: actions/setup-node@v7          # tests.beforePush: require checks the tests' status before importing
+      with:
+        node-version: 22
+    - name: Import into test
+      env:
+        DV_CLIENT_ID: ${{ secrets.DV_CLIENT_ID }}
+        DV_URL: ${{ secrets.DV_URL }}
+        DV_CLIENT_SECRET: ${{ secrets.DV_CLIENT_SECRET }}
+        DV_CONNECTIONS: ${{ secrets.DV_CONNECTIONS }}   # each connection reference's connection here
+        # ORDERS_API_KEY: ${{ secrets.ORDERS_API_KEY }}  # one line per { secret: NAME } in datasources/
+      run: |
+        printf 'environments:\n  test: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET }\n' "$DV_URL" > dataverse.local.yaml
+        dvschema import --env test --file "$(ls dist/*_"$KIND".zip)" --yes
+    - name: Comment on the tickets
+      if: needs.build.outputs.tickets != ''
+      env:                      # the tag's tickets and the secrets go through env, never pasted into the script
+        TICKETS: ${{ needs.build.outputs.tickets }}
+        RELEASE: ${{ needs.build.outputs.release }}
+        DVSCHEMA_JIRA_EMAIL: ${{ secrets.DVSCHEMA_JIRA_EMAIL }}
+        DVSCHEMA_JIRA_TOKEN: ${{ secrets.DVSCHEMA_JIRA_TOKEN }}
+        DVSCHEMA_AZURE_DEVOPS_PAT: ${{ secrets.DVSCHEMA_AZURE_DEVOPS_PAT }}
+      run: dvschema tickets comment --release "$RELEASE" --to test --tickets="$TICKETS"
+
+  prod:
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@v7
+      with:
+        name: solution
+        path: dist
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 8.0.x
+    - run: dotnet tool install -g DataverseToCode.Cli
+    - uses: actions/setup-node@v7          # tests.beforePush: require checks the tests' status before importing
+      with:
+        node-version: 22
+    - name: Import into production
+      env:
+        DV_CLIENT_ID: ${{ secrets.DV_CLIENT_ID }}
+        DV_URL: ${{ secrets.DV_URL }}
+        DV_CLIENT_SECRET: ${{ secrets.DV_CLIENT_SECRET }}
+        DV_CONNECTIONS: ${{ secrets.DV_CONNECTIONS }}   # each connection reference's connection here
+        # ORDERS_API_KEY: ${{ secrets.ORDERS_API_KEY }}  # one line per { secret: NAME } in datasources/
+      run: |
+        printf 'environments:\n  prod: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET }\n' "$DV_URL" > dataverse.local.yaml
+        dvschema import --env prod --file "$(ls dist/*_"$KIND".zip)" --yes
+    - name: Comment on the tickets
+      if: needs.build.outputs.tickets != ''
+      env:                      # the tag's tickets and the secrets go through env, never pasted into the script
+        TICKETS: ${{ needs.build.outputs.tickets }}
+        RELEASE: ${{ needs.build.outputs.release }}
+        DVSCHEMA_JIRA_EMAIL: ${{ secrets.DVSCHEMA_JIRA_EMAIL }}
+        DVSCHEMA_JIRA_TOKEN: ${{ secrets.DVSCHEMA_JIRA_TOKEN }}
+        DVSCHEMA_AZURE_DEVOPS_PAT: ${{ secrets.DVSCHEMA_AZURE_DEVOPS_PAT }}
+      run: dvschema tickets comment --release "$RELEASE" --to prod --tickets="$TICKETS"
+
+  finish:
+    needs: [build, prod]
+    if: needs.build.outputs.tickets != ''
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 8.0.x
+    - run: dotnet tool install -g DataverseToCode.Cli
+    - name: Lift the freeze in dev
+      env:
+        DV_CLIENT_ID: ${{ secrets.DV_CLIENT_ID }}
+        DV_URL: ${{ secrets.DV_URL }}
+        DV_CLIENT_SECRET: ${{ secrets.DV_CLIENT_SECRET }}
+        RELEASE: ${{ needs.build.outputs.release }}
+      run: |
+        printf 'environments:\n  dev: { url: %s, auth: clientSecret, clientIdVariable: DV_CLIENT_ID, clientSecretVariable: DV_CLIENT_SECRET }\n' "$DV_URL" > dataverse.local.yaml
+        dvschema release finish --version "$RELEASE" --env dev
