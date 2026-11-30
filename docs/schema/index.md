@@ -17,5 +17,6 @@ erDiagram
     text con_name
     date con_duedate
     decimal con_estimatedhours
+    text con_notes
   }
 ```
